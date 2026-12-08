@@ -50,11 +50,12 @@ Windows, macOS and Linux. Only Python's standard library is needed.
 
 ### 2. Download ClipReel
 
+Download `clipreel-vX.Y.Z.zip` from the [latest release](https://github.com/siarheikryutsou/clipreel/releases/latest)
+and unpack it anywhere, e.g. `D:\Stream\clipreel`. Or clone the repository:
+
 ```
 git clone https://github.com/siarheikryutsou/clipreel.git
 ```
-
-or download the ZIP from the repository page and unpack it anywhere, e.g. `D:\Stream\clipreel`.
 
 ### 3. Add the script and log in
 
