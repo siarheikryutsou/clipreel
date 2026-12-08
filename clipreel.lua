@@ -34,6 +34,11 @@ end
 function script_properties()
 	local props = obs.obs_properties_create()
 	obs.obs_properties_add_path(props, "python", "Python executable (empty = from PATH)", obs.OBS_PATH_FILE, "", nil)
+	-- Opens twitch.tv/activate with the code already filled in: just click Authorize. Then the first sync starts.
+	obs.obs_properties_add_button(props, "login", "Log in to Twitch", function()
+		run_py(" --auth")
+		return false
+	end)
 	obs.obs_properties_add_button(props, "sync_now", "Sync now", function()
 		run_py("")
 		return false

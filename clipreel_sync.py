@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """ClipReel sync: downloads a Twitch channel's top clips for the ClipReel overlay.
 
-    python clipreel_sync.py --set-secret   # once: store the Client Secret (hidden input)
-    python clipreel_sync.py --auth         # once: authorize your Twitch account in the browser
+    python clipreel_sync.py --auth         # once: log in with Twitch (or the "Log in" button in the OBS script)
     python clipreel_sync.py                # sync clips (the OBS script runs this on OBS start)
     python clipreel_sync.py --game         # only refresh the channel's current category
+    python clipreel_sync.py --set-secret   # only for your own Twitch application (see README, "Own application")
 
 Standard library only, nothing to install.
 """
@@ -42,9 +42,14 @@ API = "https://api.twitch.tv/helix"
 OAUTH = "https://id.twitch.tv/oauth2"
 SCOPES = "channel:manage:clips"  # required by GET /clips/downloads
 
+# The shared ClipReel application (public client type: it has no secret, the Client ID is not a secret).
+# Users log in with the device code flow, no app registration needed.
+# To use your own application instead, set client_id (and client_secret for a confidential one) in config.json.
+CLIPREEL_CLIENT_ID = "nwgtt5wlb26nkg4b1piaul587mnweb"
+
 DEFAULTS = {
-    "client_id": "",
-    "client_secret": "",
+    "client_id": "",        # empty = the shared ClipReel application
+    "client_secret": "",    # only for your own confidential application
     "clips_dir": "",        # where to keep clips; empty = ./clips
     "channel": "",          # channel login; empty = the authorized account
     "max_clips": 30,        # how many clips to keep (most viewed first)
@@ -78,12 +83,17 @@ def setup_logging():
 
 
 def load_config():
-    if not os.path.exists(CONFIG_PATH):
-        raise SyncError("config.json not found: copy config.example.json to config.json and fill it in.")
-    with open(CONFIG_PATH, encoding="utf-8") as f:
-        cfg = {**DEFAULTS, **json.load(f)}
-    if not cfg["client_id"] or not cfg["client_secret"]:
-        raise SyncError("client_id / client_secret are empty in config.json.")
+    """config.json is optional: without it the defaults and the shared ClipReel application are used."""
+    cfg = dict(DEFAULTS)
+    if os.path.exists(CONFIG_PATH):
+        with open(CONFIG_PATH, encoding="utf-8") as f:
+            cfg.update(json.load(f))
+    if not cfg["client_id"]:
+        if cfg["client_secret"]:
+            raise SyncError("config.json has client_secret but no client_id.")
+        cfg["client_id"] = CLIPREEL_CLIENT_ID
+    if not cfg["client_id"]:
+        raise SyncError("No Client ID: set client_id in config.json (see README, \"Own application\").")
     return cfg
 
 
@@ -130,16 +140,63 @@ def redirect_uri(cfg):
     return f"http://localhost:{cfg['redirect_port']}/callback"
 
 
-def save_tokens(resp):
+def save_tokens(resp, client_id):
     write_json_atomic(TOKENS_PATH, {
+        "client_id": client_id,  # tokens only work with the application that issued them
         "access_token": resp["access_token"],
         "refresh_token": resp["refresh_token"],
         "expires_at": time.time() + int(resp.get("expires_in", 0)),
     })
 
 
+def http_error_message(e):
+    try:
+        return json.loads(e.read().decode("utf-8", "replace")).get("message", "")
+    except Exception:
+        return ""
+
+
 def authorize(cfg):
-    """Authorization code flow: opens the browser and catches the redirect on localhost."""
+    if cfg["client_secret"]:
+        authorize_code_flow(cfg)
+    else:
+        authorize_device_flow(cfg)
+
+
+def authorize_device_flow(cfg):
+    """Device code flow: Twitch shows a code, the user confirms it at twitch.tv/activate. No secret, no redirect."""
+    dev = http_json("POST", OAUTH + "/device", form={"client_id": cfg["client_id"], "scopes": SCOPES})
+    print("Log in to Twitch with the account that owns the channel and click Authorize.")
+    print(f"If the browser did not open, go to {dev['verification_uri']} and enter the code: {dev['user_code']}")
+    log.info("Waiting for Twitch login, code %s", dev["user_code"])
+    webbrowser.open(dev["verification_uri"])
+    interval = max(1, int(dev.get("interval", 5)))
+    deadline = time.time() + int(dev.get("expires_in", 1800))
+    while time.time() < deadline:
+        time.sleep(interval)
+        try:
+            resp = http_json("POST", OAUTH + "/token", form={
+                "client_id": cfg["client_id"],
+                "scopes": SCOPES,
+                "device_code": dev["device_code"],
+                "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+            })
+        except urllib.error.HTTPError as e:
+            msg = http_error_message(e)
+            if msg == "authorization_pending":
+                continue
+            if msg == "slow_down":
+                interval += 5
+                continue
+            raise SyncError(f"Login failed: {msg or e.code}")
+        save_tokens(resp, cfg["client_id"])
+        log.info("Logged in, tokens saved to tokens.json")
+        return
+    raise SyncError("Login timed out: the code expired, run the login again")
+
+
+def authorize_code_flow(cfg):
+    """Own confidential application: authorization code flow, opens the browser and catches the redirect on localhost."""
     state = secrets.token_urlsafe(16)
     result = {}
 
@@ -192,27 +249,31 @@ def authorize(cfg):
         "grant_type": "authorization_code",
         "redirect_uri": redirect_uri(cfg),
     })
-    save_tokens(resp)
+    save_tokens(resp, cfg["client_id"])
     log.info("Authorized, tokens saved to tokens.json")
 
 
+NEED_LOGIN = "log in again: the \"Log in to Twitch\" button in the OBS script, or python clipreel_sync.py --auth"
+
+
 def refresh_tokens(cfg, tokens):
+    # Refresh tokens of a public application are one-time and expire 30 days after they are issued;
+    # every refresh issues a new one, so running OBS at least once a month keeps the login alive.
+    form = {"client_id": cfg["client_id"], "grant_type": "refresh_token", "refresh_token": tokens["refresh_token"]}
+    if cfg["client_secret"]:
+        form["client_secret"] = cfg["client_secret"]
     try:
-        resp = http_json("POST", OAUTH + "/token", form={
-            "client_id": cfg["client_id"],
-            "client_secret": cfg["client_secret"],
-            "grant_type": "refresh_token",
-            "refresh_token": tokens["refresh_token"],
-        })
+        resp = http_json("POST", OAUTH + "/token", form=form)
     except urllib.error.HTTPError as e:
-        raise SyncError(f"Could not refresh the token ({e.code}): run python clipreel_sync.py --auth")
-    save_tokens(resp)
+        raise SyncError(f"Could not refresh the Twitch login ({e.code}): {NEED_LOGIN}")
+    save_tokens(resp, cfg["client_id"])
     return load_tokens()
 
 
 def load_tokens():
     if not os.path.exists(TOKENS_PATH):
-        raise SyncError("tokens.json not found: run python clipreel_sync.py --auth first")
+        raise SyncError("Not logged in to Twitch yet: use the \"Log in to Twitch\" button in the OBS script, "
+                        "or run python clipreel_sync.py --auth")
     with open(TOKENS_PATH, encoding="utf-8") as f:
         return json.load(f)
 
@@ -221,6 +282,8 @@ class Twitch:
     def __init__(self, cfg):
         self.cfg = cfg
         self.tokens = load_tokens()
+        if self.tokens.get("client_id", cfg["client_id"]) != cfg["client_id"]:
+            raise SyncError(f"The Twitch application has changed since the last login: {NEED_LOGIN}")
         if self.tokens.get("expires_at", 0) - 60 < time.time():
             self.tokens = refresh_tokens(cfg, self.tokens)
 
@@ -501,7 +564,12 @@ def main():
             return 0
         if "--auth" in sys.argv:
             authorize(load_config())
-            sync()
+            if not acquire_lock():
+                return 0
+            try:
+                sync()
+            finally:
+                os.remove(LOCK_PATH)
             return 0
         if not acquire_lock():
             log.info("A sync is already running, exiting")

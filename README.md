@@ -30,10 +30,10 @@ Windows, macOS and Linux. Only Python's standard library is needed.
 | `chat.html` | the chat box (Browser Source, optional) |
 | `clipreel_sync.py` | downloads clips and writes `data/` for the overlays |
 | `clipreel.lua` | OBS script: runs the sync when OBS starts |
-| `config.example.json` | settings template, copy it to `config.json` |
+| `config.example.json` | optional settings template, copy it to `config.json` |
 
 `config.json`, `tokens.json`, `clips/`, `data/` and `sync.log` are created locally and are not part of the repository.
-They contain your secret and your channel's data: do not share them.
+`tokens.json` holds your Twitch login: do not share it.
 
 ## Setup
 
@@ -54,45 +54,32 @@ They contain your secret and your channel's data: do not share them.
 git clone https://github.com/siarheikryutsou/clipreel.git
 ```
 
-or download the ZIP from the repository page and unpack it. Run the commands below inside the ClipReel folder.
+or download the ZIP from the repository page and unpack it anywhere, e.g. `D:\Stream\clipreel`.
 
-### 3. Register a Twitch application
+### 3. Add the script and log in
 
-1. Open <https://dev.twitch.tv/console/apps/create> (two-factor authentication must be enabled on your Twitch account).
-2. Fill in the form:
-   - **Name**: anything unique, e.g. `my-clipreel`;
-   - **OAuth Redirect URLs**: `http://localhost:17563/callback`;
-   - **Category**: `Broadcaster Suite`;
-   - **Client Type**: `Confidential`.
-3. Click **Create**, then **Manage**. Copy the **Client ID** and click **New Secret** to get the secret.
-   Never show the secret to anyone and never commit it.
+1. OBS → **Tools → Scripts → "+"** → pick `clipreel.lua`.
+   If Python is not found, set the path to `pythonw.exe` (Windows) or `python3` in the script settings.
+2. Click **Log in to Twitch** in the script window. Twitch opens in the browser with a code already filled in:
+   log in with the account that owns the channel and click **Authorize**.
+   (Without OBS: `python clipreel_sync.py --auth`, it prints the code and the link.)
+3. The first download starts right away. Watch `sync.log` next to the script.
 
-### 4. Configure
+From then on clips sync in the background every time OBS starts; the **Sync now** button runs a sync by hand.
+No Twitch developer account, no keys: ClipReel uses its own public Twitch application.
 
-1. Copy `config.example.json` to `config.json` and fill in:
-   - `client_id`: the Client ID from step 3;
-   - `clips_dir` (optional): where to keep clips, e.g. `D:\\Stream\\clips` (backslashes are doubled in JSON).
-     Empty means `./clips`;
-   - `max_clips`: how many clips to keep (the most viewed ones).
-2. Store the secret with hidden input, so it never shows up on screen (or on stream):
-   ```
-   python clipreel_sync.py --set-secret
-   ```
-3. Authorize once:
-   ```
-   python clipreel_sync.py --auth
-   ```
-   A browser opens. Log in to Twitch with the account that owns the channel and allow access.
-   The first download starts right away. The token is saved to `tokens.json` and refreshes itself from then on.
+The login stays valid as long as OBS runs at least once a month. After a longer break Twitch asks to log in again:
+`sync.log` says so, click **Log in to Twitch** once more.
 
 You can download clips only from your own channel or a channel where you are an editor: Twitch requires
 the `channel:manage:clips` permission for clip downloads.
 
-### 5. Add to OBS
+### 4. Settings (optional)
 
-**Sync script.** OBS → **Tools → Scripts → "+"** → pick `clipreel.lua`.
-Clips now sync in the background every time OBS starts. The script window has a **Sync now** button.
-If Python is not found, set the path to `pythonw.exe` (Windows) or `python3` in the script settings.
+Copy `config.example.json` to `config.json` to change the defaults, e.g. how many clips to keep
+or where to store them. All keys are listed in [config.json](#configjson).
+
+### 5. Add the overlays
 
 **Clip player.** On your BRB scene add a **Browser** source:
 - tick **Local file** and pick `clips.html`;
@@ -172,18 +159,26 @@ archive [recent-messages.robotty.de](https://recent-messages.robotty.de/), also 
 
 | Key | Default | |
 |---|---|---|
-| `client_id` | `""` | Client ID of your Twitch application |
-| `client_secret` | `""` | the secret, set it with `--set-secret` |
-| `clips_dir` | `""` | clips folder, empty = `./clips` |
+| `clips_dir` | `""` | clips folder, empty = `./clips`. In JSON backslashes are doubled: `D:\\Stream\\clips` |
 | `channel` | `""` | channel login, empty = the authorized account |
 | `max_clips` | `30` | how many clips to keep (most viewed) |
 | `period_days` | `0` | `0` = top of all time, otherwise of the last N days |
 | `min_views` | `0` | minimum views |
 | `max_duration` | `60` | maximum clip length, seconds |
-| `redirect_port` | `17563` | OAuth redirect port, must match the URL in your Twitch application |
 
 The sync deletes only clips it downloaded itself (listed in `.clipreel-owned.json` in the clips folder).
 Your own videos in that folder are never touched.
+
+### Own application (optional)
+
+By default ClipReel logs in through its shared public Twitch application. To use your own instead:
+
+- **Public** application (no secret): register it at <https://dev.twitch.tv/console/apps/create>
+  with Client Type **Public**, put its Client ID into `config.json` as `"client_id"` and log in again.
+- **Confidential** application: Client Type **Confidential**, OAuth Redirect URL `http://localhost:17563/callback`.
+  Put `"client_id"` into `config.json`, store the secret with `python clipreel_sync.py --set-secret` (hidden input,
+  never commit it) and log in again. The login of a confidential application never expires.
+  `redirect_port` (default `17563`) must match the redirect URL.
 
 ## Current game
 
@@ -196,7 +191,7 @@ The player re-reads it right before the first clip and rebuilds the round if the
 | Symptom | What to do |
 |---|---|
 | Clips are not downloaded | check `sync.log` |
-| `401` / token error | run `python clipreel_sync.py --auth` again |
+| "Not logged in" / "log in again" in `sync.log` | click **Log in to Twitch** in the script window |
 | "No download link" for some clips | install yt-dlp and restart OBS |
 | Clips play but there is no sound | enable audio monitoring for the source (see step 5) |
 | Clip sound is heard on other scenes | tick "Shutdown source when not visible" |
