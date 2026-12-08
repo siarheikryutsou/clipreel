@@ -1,0 +1,11 @@
+# Secrets and local data: never commit
+config.json
+tokens.json
+clips/
+data/
+sync.log
+sync.log.old
+sync.lock
+*.tmp
+__pycache__/
+.tmp/

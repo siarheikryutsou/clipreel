@@ -1,0 +1,11 @@
+{
+  "client_id": "",
+  "client_secret": "",
+  "clips_dir": "",
+  "channel": "",
+  "max_clips": 30,
+  "period_days": 0,
+  "min_views": 0,
+  "max_duration": 60,
+  "redirect_port": 17563
+}

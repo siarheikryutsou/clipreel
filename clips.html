@@ -1,0 +1,346 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>ClipReel: clips</title>
+<!--
+  ClipReel clip player. Add as an OBS Browser Source (Local file). The video fills the whole source:
+  set the source size to the window you want (e.g. 1600x900) and place it in OBS like any other source.
+  All options are URL parameters, see README.md. Example: clips.html?radius=24&border=4&accent=ff8a3d&info=bottom
+-->
+<style>
+  :root { --radius: 16px; --border: 0px; --accent: #ffffff; --bg: #000; --font: 'Segoe UI', system-ui, Arial, sans-serif;
+          --text: 1; --info-bg: rgba(10,10,16,.78); --title: #ffffff; --meta: #c9d1d9; --game: #ffd166; }
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+  #reel { position: absolute; inset: 0; overflow: hidden; border-radius: var(--radius); background: var(--bg);
+          opacity: 0; transition: opacity .5s ease; }
+  #reel.on { opacity: 1; }
+  video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0; }
+  #frame { position: absolute; inset: 0; border-radius: var(--radius); box-shadow: inset 0 0 0 var(--border) var(--accent);
+           pointer-events: none; z-index: 5; }
+  /* Clip info: a gradient bar at the top (or bottom) of the video */
+  #info { position: absolute; left: 0; right: 0; top: 0; z-index: 3; box-sizing: border-box;
+          padding: calc(2.6vh * var(--text)) calc(3.2vh * var(--text)) calc(5vh * var(--text));
+          background: linear-gradient(var(--info-bg), transparent);
+          font-family: var(--font); line-height: 1.25; transition: opacity .3s ease; }
+  #info.bottom { top: auto; bottom: 0; padding-top: calc(5vh * var(--text)); padding-bottom: calc(2.6vh * var(--text));
+                 background: linear-gradient(transparent, var(--info-bg)); }
+  #info.swap { opacity: 0; }
+  #info .row { display: flex; align-items: baseline; gap: 2vh; }
+  #info .title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+                 font-weight: 700; font-size: calc(4.4vh * var(--text)); color: var(--title);
+                 text-shadow: 0 .15vh .6vh rgba(0,0,0,.6); }
+  #info .meta, #info .count { flex-shrink: 0; font-weight: 600; font-size: calc(3.3vh * var(--text)); color: var(--meta);
+                              text-shadow: 0 .15vh .6vh rgba(0,0,0,.6); }
+  #info .game { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+                font-weight: 600; font-size: calc(3.3vh * var(--text)); color: var(--game); margin-top: .6vh;
+                text-shadow: 0 .15vh .6vh rgba(0,0,0,.6); }
+  #info .count { opacity: .8; }
+  /* QR code to the current clip */
+  #qr { position: absolute; z-index: 4; display: none; align-items: center; gap: 1.6vh; padding: 1.2vh;
+        border-radius: 1.6vh; background: var(--info-bg); font-family: var(--font); transition: opacity .3s ease; }
+  #qr.on { display: flex; }
+  #qr.swap { opacity: 0; }
+  #qr canvas { width: calc(16vh * var(--text)); height: calc(16vh * var(--text)); border-radius: 1vh; background: #fff; }
+  #qr span { max-width: calc(22vh * var(--text)); font-weight: 600; font-size: calc(2.8vh * var(--text)); color: var(--title); }
+  #qr span:empty { display: none; }
+  #qr.br { right: 2.4vh; bottom: 2.4vh; } #qr.bl { left: 2.4vh; bottom: 2.4vh; }
+  #qr.tr { right: 2.4vh; top: 2.4vh; }    #qr.tl { left: 2.4vh; top: 2.4vh; }
+</style>
+</head>
+<body>
+<div id="reel">
+  <video playsinline preload="auto"></video><video playsinline preload="auto"></video>
+  <div id="info"><div class="row"><span class="title"></span><span class="meta"></span></div>
+                 <div class="row"><span class="game"></span><span class="count"></span></div></div>
+  <div id="qr"><canvas width="290" height="290"></canvas><span></span></div>
+</div>
+<div id="frame"></div>
+<!-- Written by clipreel_sync.py. If they are missing, the page simply stays empty. -->
+<script src="assets/vendor/qrcode.js"></script>
+<script src="data/clips.js"></script>
+<script src="data/current_game.js"></script>
+<script>
+'use strict';
+// ---------- options (URL parameters) ----------
+const params = new URLSearchParams(location.search);
+const opt = (k, d) => params.has(k) ? params.get(k) : d;
+const num = (k, d, min = -Infinity, max = Infinity) => {
+  const v = parseFloat(params.get(k));
+  return Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : d;
+};
+// Colors may be given without '#': accent=ff8a3d, bg=00000000 (with alpha), or as CSS names: accent=gold
+const color = (k, d) => {
+  let v = params.get(k);
+  if (!v) return d;
+  if (/^[0-9a-f]{3,8}$/i.test(v)) v = '#' + v;
+  return CSS.supports('color', v) ? v : d;
+};
+const L10N = {
+  en: { views: n => n.toLocaleString('en-US') + (n === 1 ? ' view' : ' views'), by: 'clip by', qr: 'Scan to watch this clip' },
+  ru: { views: n => n.toLocaleString('ru-RU') + ' просм.', by: 'клип:', qr: 'Наведи камеру, чтобы открыть клип' },
+};
+const T = L10N[opt('lang', 'en')] || L10N.en;
+const VOLUME = num('volume', 1, 0, 1);
+const START_DELAY = num('delay', 0, 0);
+const XFADE = num('xfade', 0.3, 0, 3);          // crossfade between clips, seconds
+const FOCUS_SHARE = num('focus', 0.9, 0, 1);    // share of clips from the current category; 0 = off
+const FOCUS_FALLBACK = opt('game', '');         // category to use if data/current_game.js is missing
+const INFO = opt('info', 'top');                // top | bottom | off
+const COUNTER = opt('counter', '1') !== '0';
+const QR = opt('qr', '0') !== '0';
+
+const root = document.documentElement.style;
+root.setProperty('--radius', num('radius', 16, 0) + 'px');
+root.setProperty('--border', num('border', 0, 0) + 'px');
+root.setProperty('--accent', color('accent', '#ffffff'));
+root.setProperty('--bg', color('bg', '#000000'));
+root.setProperty('--info-bg', color('infobg', 'rgba(10,10,16,.78)'));
+root.setProperty('--title', color('title', '#ffffff'));
+root.setProperty('--meta', color('meta', '#c9d1d9'));
+root.setProperty('--game', color('gamecolor', '#ffd166'));
+root.setProperty('--text', num('text', 1, 0.3, 3));
+if (params.get('font')) root.setProperty('--font', `'${params.get('font').replace(/['";]/g, '')}', system-ui, Arial, sans-serif`);
+for (const v of document.querySelectorAll('video')) v.style.objectFit = opt('fit', 'contain') === 'cover' ? 'cover' : 'contain';
+
+const reel = document.getElementById('reel');
+const info = document.getElementById('info');
+const qrBox = document.getElementById('qr');
+if (INFO === 'off') info.style.display = 'none';
+if (INFO === 'bottom') info.classList.add('bottom');
+// QR goes to the corner opposite the info bar by default (info at the top -> bottom right, and vice versa)
+const QR_POS = ['br', 'bl', 'tr', 'tl'].includes(opt('qrpos', '')) ? opt('qrpos', '') : (INFO === 'bottom' ? 'tr' : 'br');
+qrBox.classList.add(QR_POS);
+// If QR and info share an edge anyway, move the QR past the info bar
+function placeQR() {
+  if (INFO === 'off' || QR_POS[0] !== (INFO === 'bottom' ? 'b' : 't')) return;
+  qrBox.style[INFO === 'bottom' ? 'bottom' : 'top'] = info.offsetHeight + 'px';
+}
+qrBox.querySelector('span').textContent = opt('qrtext', T.qr);
+
+// ---------- clip list and order ----------
+let clips = Array.isArray(window.CLIPREEL_CLIPS) ? window.CLIPREEL_CLIPS.slice() : [];
+let queue = [], played = [], lastFile = null, othersPool = [];
+
+function shuffle(a) {
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+}
+// OBS opens local files as http://absolute/C:/... and blocks file:/// from there, so use the same scheme
+const FILE_BASE = location.href.startsWith('http://absolute/') ? 'http://absolute/' : 'file:///';
+function clipUrl(clip) {
+  if (!clip.path) return 'clips/' + encodeURIComponent(clip.file);
+  const p = clip.path.replace(/^\//, '');
+  return FILE_BASE + p.split('/').map(encodeURIComponent).join('/').replace(/^([A-Za-z])%3A/, '$1:');
+}
+
+// Current category ("focus"): its clips make up FOCUS_SHARE of each round, other games fill the rest,
+// taken in turn from their own shuffled pool so that all of them show up over time.
+// If the category has no clips (Just Chatting, a new game), there is no focus and all clips play equally.
+let focus = null; // { id, name } or null
+const isFocus = c => !focus || (focus.id ? c.game_id === focus.id : false) || (!!focus.name && c.game === focus.name);
+function resolveFocus() {
+  if (FOCUS_SHARE <= 0) return null;
+  const g = window.CLIPREEL_GAME || (FOCUS_FALLBACK ? { id: '', name: FOCUS_FALLBACK } : null);
+  if (!g || !(g.id || g.name)) return null;
+  const f = { id: g.id || '', name: g.name || '' };
+  const prev = focus;
+  focus = f;
+  const has = clips.some(isFocus);
+  focus = prev;
+  return has ? f : null;
+}
+const focusKey = f => f ? (f.id || f.name) : '';
+focus = resolveFocus();
+
+function buildCycle() {
+  const mine = clips.filter(isFocus);
+  const others = clips.filter(c => !isFocus(c));
+  if (!focus || !mine.length || !others.length) return shuffle(clips.slice());
+  if (FOCUS_SHARE >= 1) return shuffle(mine);
+  const n = Math.min(others.length, Math.max(1, Math.round(mine.length * (1 - FOCUS_SHARE) / FOCUS_SHARE)));
+  const picked = [];
+  while (picked.length < n) {
+    if (!othersPool.length) othersPool = shuffle(others.filter(c => !picked.includes(c)));
+    picked.push(othersPool.shift());
+  }
+  return shuffle(mine.concat(picked));
+}
+
+// The round is remembered, so OBS reloading the source on scene switch continues it instead of starting over.
+const STORE_KEY = 'clipreel-queue-v1';
+try {
+  const st = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
+  if (st && (st.focus || '') === focusKey(focus)) {
+    const byFile = new Map(clips.map(c => [c.file, c]));
+    queue = (st.queue || []).map(f => byFile.get(f)).filter(Boolean);
+    played = (st.played || []).map(f => byFile.get(f)).filter(Boolean);
+    othersPool = (st.others || []).map(f => byFile.get(f)).filter(c => c && !isFocus(c));
+    lastFile = st.last || null;
+    if (queue.length) { // clips of the current category added by a sync go into the rest of the round
+      const known = new Set([...queue, ...played]);
+      for (const c of clips) if (!known.has(c) && isFocus(c)) queue.splice(Math.floor(Math.random() * (queue.length + 1)), 0, c);
+    } else played = [];
+  }
+} catch (e) {}
+function saveQueue() {
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify({
+      queue: queue.map(c => c.file), played: played.map(c => c.file), last: lastFile,
+      others: othersPool.map(c => c.file), focus: focusKey(focus),
+    }));
+  } catch (e) {}
+}
+function pickClip() {
+  if (!clips.length) return null;
+  if (!queue.length) {
+    queue = buildCycle();
+    played = [];
+    if (queue.length > 1 && queue[0].file === lastFile) queue.push(queue.shift()); // no repeat at the seam
+  }
+  const clip = queue.shift();
+  played.push(clip);
+  clip.pos = played.length;
+  clip.total = played.length + queue.length;
+  lastFile = clip.file;
+  saveQueue();
+  return clip;
+}
+// OBS runs "clipreel_sync.py --game" on scene switch at the same time as it reloads this page,
+// so re-read the category right before the first clip.
+function refreshGame(done) {
+  let finished = false;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    const f = resolveFocus();
+    if (focusKey(f) !== focusKey(focus)) { focus = f; queue = []; played = []; othersPool = []; saveQueue(); }
+    done();
+  };
+  const s = document.createElement('script');
+  s.src = 'data/current_game.js?t=' + Date.now();
+  s.onload = s.onerror = () => { s.remove(); finish(); };
+  document.head.appendChild(s);
+  setTimeout(finish, 1500);
+}
+
+// ---------- playback: two <video>s, the next one fades in over the current one ----------
+const players = [...document.querySelectorAll('video')].map(el => ({ el, clip: null, handedOff: false }));
+let active = null, incoming = null, fade = null, current = null, sourceActive = true;
+
+function tryPlay(el) { // a regular browser blocks autoplay with sound: retry muted
+  el.play().catch(() => { el.muted = true; el.play().catch(() => {}); });
+}
+function playNext() {
+  if (incoming) return;
+  const clip = pickClip();
+  if (!clip) { if (!active) reel.classList.remove('on'); return; }
+  const p = players.find(x => x !== active);
+  incoming = p;
+  p.clip = clip;
+  p.handedOff = false;
+  p.el.style.opacity = 0;
+  p.el.volume = 0;
+  p.el.muted = false;
+  p.el.src = clipUrl(clip);
+  if (sourceActive) tryPlay(p.el);
+}
+function dropClip(clip) { // broken or deleted file: remove it from rotation
+  clips = clips.filter(x => x !== clip);
+  queue = queue.filter(x => x !== clip);
+  played = played.filter(x => x !== clip);
+  othersPool = othersPool.filter(x => x !== clip);
+}
+for (const p of players) {
+  p.el.addEventListener('playing', () => {
+    if (p !== incoming) return; // just resumed after a pause
+    incoming = null;
+    fade = { from: active, to: p, t0: performance.now() };
+    p.el.style.zIndex = 2;
+    if (active) active.el.style.zIndex = 1;
+    active = p;
+    showInfo(p.clip);
+    reel.classList.add('on');
+  });
+  p.el.addEventListener('timeupdate', () => {
+    const el = p.el;
+    if (p === active && !p.handedOff && el.duration && el.duration - el.currentTime <= XFADE) { p.handedOff = true; playNext(); }
+  });
+  p.el.addEventListener('ended', () => {
+    if (p === active && !p.handedOff) { p.handedOff = true; playNext(); }
+    if (p === active && !incoming && !fade) { active = null; reel.classList.remove('on'); }
+  });
+  p.el.addEventListener('error', () => {
+    if (!p.el.getAttribute('src')) return;
+    dropClip(p.clip);
+    if (p === incoming) incoming = null;
+    if (p === active) active = null;
+    setTimeout(playNext, 300);
+  });
+}
+function stepFade(now) {
+  if (fade) {
+    const k = XFADE > 0 ? Math.min(1, (now - fade.t0) / (XFADE * 1000)) : 1;
+    fade.to.el.style.opacity = k;
+    fade.to.el.volume = VOLUME * k;
+    if (fade.from) fade.from.el.volume = VOLUME * (1 - k);
+    if (k >= 1) {
+      if (fade.from) { const el = fade.from.el; el.pause(); el.style.opacity = 0; el.removeAttribute('src'); el.load(); }
+      fade = null;
+    }
+  }
+  requestAnimationFrame(stepFade);
+}
+requestAnimationFrame(stepFade);
+
+// In OBS: pause while the source is not visible (in case it is not unloaded)
+window.addEventListener('obsSourceActiveChanged', e => {
+  sourceActive = !!(e.detail && e.detail.active);
+  for (const p of players) {
+    if (!p.el.getAttribute('src')) continue;
+    if (!sourceActive) p.el.pause();
+    else if (p === active || p === incoming || (fade && p === fade.from)) tryPlay(p.el);
+  }
+});
+
+// ---------- clip info and QR ----------
+function setInfo(clip) {
+  info.querySelector('.title').textContent = clip.title || '';
+  info.querySelector('.meta').textContent = [clip.creator ? T.by + ' ' + clip.creator : '',
+    Number.isFinite(clip.views) ? T.views(clip.views) : ''].filter(Boolean).join(' · ');
+  info.querySelector('.game').textContent = clip.game || '';
+  info.querySelector('.count').textContent = COUNTER && clip.total ? clip.pos + ' / ' + clip.total : '';
+}
+function drawQR(url) {
+  const cv = qrBox.querySelector('canvas'), cx = cv.getContext('2d');
+  cx.fillStyle = '#fff';
+  cx.fillRect(0, 0, cv.width, cv.height);
+  if (typeof qrcode !== 'function' || !url) return false;
+  const q = qrcode(0, 'M');
+  q.addData(url);
+  q.make();
+  const n = q.getModuleCount(), quiet = 14, cell = Math.floor((cv.width - quiet * 2) / n), o = Math.round((cv.width - cell * n) / 2);
+  cx.fillStyle = '#111';
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (q.isDark(r, c)) cx.fillRect(o + c * cell, o + r * cell, cell, cell);
+  return true;
+}
+let infoTimer = null;
+function showInfo(clip) {
+  current = clip;
+  const apply = () => {
+    setInfo(clip);
+    info.classList.remove('swap');
+    if (QR) { qrBox.classList.toggle('on', drawQR(clip.url)); qrBox.classList.remove('swap'); placeQR(); }
+  };
+  clearTimeout(infoTimer);
+  if (!info.querySelector('.title').textContent) return apply(); // first clip: no fade-out
+  info.classList.add('swap');
+  qrBox.classList.add('swap');
+  infoTimer = setTimeout(apply, 300);
+}
+
+// ---------- start ----------
+setTimeout(() => refreshGame(playNext), START_DELAY * 1000);
+</script>
+</body>
+</html>

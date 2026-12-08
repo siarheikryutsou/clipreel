@@ -1,0 +1,259 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>ClipReel: chat</title>
+<!--
+  ClipReel chat: a Twitch chat box for any scene. Add as an OBS Browser Source (Local file) and size it in OBS.
+  Connects to Twitch chat anonymously (read-only), no token needed.
+  Channel: ?channel=login, otherwise the one from data/clips.js (written by clipreel_sync.py).
+  All options are URL parameters, see README.md. Example: chat.html?channel=mychannel&size=22&fade=30
+-->
+<style>
+  :root { --size: 20px; --bg: rgba(14,14,20,.8); --radius: 12px; --color: #f4f6fb; --font: 'Segoe UI', system-ui, Arial, sans-serif;
+          --shadow: none; --pad: .8em; }
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+  #chat { position: absolute; inset: 0; box-sizing: border-box; border-radius: var(--radius); background: var(--bg);
+          font-family: var(--font); font-size: var(--size); line-height: 1.32; color: var(--color); text-shadow: var(--shadow); }
+  #list { position: absolute; inset: var(--pad); overflow: hidden; display: flex; flex-direction: column;
+          justify-content: flex-end; gap: .35em;
+          -webkit-mask-image: linear-gradient(transparent, #000 10%); mask-image: linear-gradient(transparent, #000 10%); }
+  .msg { flex-shrink: 0; font-weight: 500; overflow-wrap: anywhere; transition: opacity .6s ease; }
+  .msg.new { animation: chat-in .35s ease-out; }
+  .msg.gone { opacity: 0; }
+  @keyframes chat-in { from { opacity: 0; transform: translateY(.6em); } }
+  .head { white-space: nowrap; }   /* badges + name + colon never break apart, only the text wraps */
+  .name { font-weight: 700; }
+  .badge { height: 1.05em; vertical-align: -.12em; margin-right: .3em; border-radius: .15em; }
+  .emote { height: 1.5em; vertical-align: middle; margin: -.25em .05em; }
+</style>
+</head>
+<body>
+<div id="chat"><div id="list"></div></div>
+<!-- Written by clipreel_sync.py: channel name and badge images. Without them use ?channel= (badges are then not shown). -->
+<script src="data/clips.js"></script>
+<script src="data/badges.js"></script>
+<script>
+'use strict';
+(function () {
+  const params = new URLSearchParams(location.search);
+  const opt = (k, d) => params.has(k) ? params.get(k) : d;
+  const num = (k, d, min = -Infinity, max = Infinity) => {
+    const v = parseFloat(params.get(k));
+    return Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : d;
+  };
+  const color = (k, d) => {
+    let v = params.get(k);
+    if (!v) return d;
+    if (/^[0-9a-f]{3,8}$/i.test(v)) v = '#' + v;
+    return CSS.supports('color', v) ? v : d;
+  };
+
+  const channel = (opt('channel', '') || window.CLIPREEL_CHANNEL || '').toLowerCase().replace(/^#/, '');
+  const MAX = Math.round(num('max', 50, 1, 300));     // messages kept on screen
+  const FADE = num('fade', 0, 0);                      // seconds before a message disappears; 0 = never
+  const BADGES = opt('badges', '1') !== '0' ? (window.CLIPREEL_BADGES || {}) : {};
+  const HISTORY = opt('history', '1') !== '0';
+  const HIDE = new Set(opt('hide', '').toLowerCase().split(',').map(s => s.trim()).filter(Boolean)); // e.g. hide=nightbot,streamelements
+
+  const root = document.documentElement.style;
+  root.setProperty('--size', num('size', 20, 6, 200) + 'px');
+  root.setProperty('--bg', color('bg', 'rgba(14,14,20,.8)'));
+  root.setProperty('--radius', num('radius', 12, 0) + 'px');
+  root.setProperty('--color', color('color', '#f4f6fb'));
+  root.setProperty('--pad', num('padding', 0.8, 0) + 'em');
+  if (opt('shadow', '0') !== '0') root.setProperty('--shadow', '0 0 .15em #000, 0 .08em .2em #000'); // readable without a background
+  if (params.get('font')) root.setProperty('--font', `'${params.get('font').replace(/['";]/g, '')}', system-ui, Arial, sans-serif`);
+
+  const list = document.getElementById('list');
+  if (!channel || !/^\w+$/.test(channel)) {
+    list.textContent = 'ClipReel chat: add ?channel=yourlogin to the file path';
+    return;
+  }
+
+  const STORE_KEY = 'clipreel-chat-' + channel; // recent messages survive OBS reloading the source
+  let saved = [];
+  try { saved = JSON.parse(localStorage.getItem(STORE_KEY) || '[]'); } catch (e) {}
+  const save = () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(saved.slice(-MAX))); } catch (e) {} };
+  const fresh = m => !FADE || Date.now() - (m.ts || 0) < FADE * 1000;
+
+  // Dark name colors are unreadable on a dark box: lighten them
+  const FALLBACK = ['#ff7f7f', '#7febff', '#ffcf6e', '#b9a2ff', '#7fffb0', '#ff9fd8', '#9fd0ff'];
+  function nickColor(c, name) {
+    if (!/^#[0-9a-f]{6}$/i.test(c || '')) {
+      let h = 0;
+      for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+      return FALLBACK[h % FALLBACK.length];
+    }
+    let [r, g, b] = [1, 3, 5].map(i => parseInt(c.substr(i, 2), 16));
+    const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    if (lum < 0.55) {
+      const k = (0.55 - lum) / (1 - lum) + 0.15;
+      [r, g, b] = [r, g, b].map(v => Math.round(v + (255 - v) * k));
+    }
+    return `rgb(${r},${g},${b})`;
+  }
+
+  // Emote positions in the "emotes" tag count Unicode code points, hence Array.from
+  function render(m) {
+    const row = document.createElement('div');
+    row.className = 'msg';
+    row.dataset.id = m.id || '';
+    row.dataset.user = m.user || '';
+    const head = document.createElement('span');
+    head.className = 'head';
+    for (const b of (m.badges || '').split(',')) {
+      const [set, ver] = b.split('/');
+      const inf = BADGES[set] && BADGES[set][ver];
+      if (!inf || !/^https:\/\/static-cdn\.jtvnw\.net\//.test(inf.url)) continue;
+      const img = document.createElement('img');
+      img.className = 'badge';
+      img.src = inf.url;
+      img.alt = inf.title || set;
+      head.appendChild(img);
+    }
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.style.color = nickColor(m.color, m.name);
+    name.textContent = m.name;
+    head.appendChild(name);
+    head.appendChild(document.createTextNode(':'));
+    row.appendChild(head);
+    row.appendChild(document.createTextNode(' ')); // a line may break here
+    const text = document.createElement('span');
+    const chars = Array.from(m.text);
+    const ranges = [];
+    for (const part of (m.emotes || '').split('/')) {
+      const [id, pos] = part.split(':');
+      if (!id || !pos || !/^[\w-]+$/.test(id)) continue;
+      for (const p of pos.split(',')) {
+        const [a, b] = p.split('-').map(Number);
+        if (Number.isFinite(a) && Number.isFinite(b)) ranges.push({ a, b, id });
+      }
+    }
+    ranges.sort((x, y) => x.a - y.a);
+    let i = 0;
+    for (const r of ranges) {
+      if (r.a < i) continue;
+      if (r.a > i) text.appendChild(document.createTextNode(chars.slice(i, r.a).join('')));
+      const img = document.createElement('img');
+      img.className = 'emote';
+      img.src = `https://static-cdn.jtvnw.net/emoticons/v2/${r.id}/default/dark/2.0`;
+      img.alt = chars.slice(r.a, r.b + 1).join('');
+      text.appendChild(img);
+      i = r.b + 1;
+    }
+    if (i < chars.length) text.appendChild(document.createTextNode(chars.slice(i).join('')));
+    row.appendChild(text);
+    return row;
+  }
+  function add(m, animate) {
+    if (HIDE.has((m.user || '').toLowerCase()) || !fresh(m)) return;
+    const row = render(m);
+    if (animate) row.classList.add('new');
+    list.appendChild(row);
+    while (list.children.length > MAX) list.firstChild.remove();
+    if (FADE) {
+      const left = FADE * 1000 - (Date.now() - (m.ts || Date.now()));
+      setTimeout(() => { row.classList.add('gone'); setTimeout(() => row.remove(), 700); }, Math.max(0, left));
+    }
+  }
+  for (const m of saved) add(m, false);
+
+  function removeWhere(pred) {
+    for (const row of [...list.children]) if (pred(row)) row.remove();
+    saved = saved.filter(m => !pred({ dataset: { id: m.id || '', user: m.user || '' } }));
+    save();
+  }
+
+  function parseTags(raw) {
+    const tags = {};
+    for (const kv of raw.split(';')) {
+      const j = kv.indexOf('=');
+      tags[kv.slice(0, j)] = kv.slice(j + 1).replace(/\\s/g, ' ').replace(/\\:/g, ';').replace(/\\\\/g, '\\');
+    }
+    return tags;
+  }
+  // @tags :prefix COMMAND #channel :trailing
+  function parseLine(line) {
+    let tags = {}, rest = line;
+    if (rest[0] === '@') { const sp = rest.indexOf(' '); tags = parseTags(rest.slice(1, sp)); rest = rest.slice(sp + 1); }
+    let prefix = '';
+    if (rest[0] === ':') { const sp = rest.indexOf(' '); prefix = rest.slice(1, sp); rest = rest.slice(sp + 1); }
+    const t = rest.indexOf(' :');
+    const trailing = t >= 0 ? rest.slice(t + 2) : '';
+    const parts = (t >= 0 ? rest.slice(0, t) : rest).split(' ');
+    return { tags, prefix, command: parts[0], args: parts.slice(1), trailing };
+  }
+  function toMessage(msg) {
+    let text = msg.trailing;
+    const action = /^\u0001ACTION (.*)\u0001$/.exec(text); // /me
+    if (action) text = action[1];
+    const user = msg.prefix.split('!')[0];
+    return { id: msg.tags.id, ts: Number(msg.tags['tmi-sent-ts']) || Date.now(), user, badges: msg.tags.badges || '',
+             name: msg.tags['display-name'] || user, color: msg.tags.color, emotes: msg.tags.emotes, text };
+  }
+
+  // While the source is off (another scene), nothing listens to chat. On load, fill the gap from the public
+  // recent-messages archive (recent-messages.robotty.de, also used by Chatterino) and merge it with what was saved.
+  function loadHistory() {
+    if (!HISTORY) return;
+    fetch(`https://recent-messages.robotty.de/api/v2/recent-messages/${channel}?limit=${MAX}`)
+      .then(r => r.ok ? r.json() : Promise.reject(r.status))
+      .then(data => {
+        const byId = new Map();
+        saved.forEach((m, i) => byId.set(m.id || 'local-' + i, m));
+        for (const line of data.messages || []) {
+          const msg = parseLine(line);
+          if (msg.command !== 'PRIVMSG' || msg.tags['rm-deleted'] === '1') continue;
+          const m = toMessage(msg);
+          if (m.id) byId.set(m.id, m);
+        }
+        saved = [...byId.values()].sort((a, b) => (a.ts || 0) - (b.ts || 0)).slice(-MAX);
+        save();
+        list.textContent = '';
+        for (const m of saved) add(m, false);
+      })
+      .catch(() => {}); // archive unavailable: keep what was saved
+  }
+
+  let ws = null, backoff = 1000;
+  function connect() {
+    ws = new WebSocket('wss://irc-ws.chat.twitch.tv:443');
+    ws.onopen = () => {
+      backoff = 1000;
+      ws.send('CAP REQ :twitch.tv/tags twitch.tv/commands');
+      ws.send('PASS SCHMOOPIIE');
+      ws.send('NICK justinfan' + Math.floor(10000 + Math.random() * 80000)); // anonymous read-only login
+      ws.send('JOIN #' + channel);
+    };
+    ws.onmessage = ev => {
+      for (const line of String(ev.data).split('\r\n')) {
+        if (!line) continue;
+        const msg = parseLine(line);
+        if (msg.command === 'PING') { ws.send('PONG :' + msg.trailing); continue; }
+        if (msg.command === 'PRIVMSG') {
+          const m = toMessage(msg);
+          if (m.id && saved.some(x => x.id === m.id)) continue; // already came from history
+          add(m, true);
+          saved.push(m);
+          if (saved.length > MAX) saved = saved.slice(-MAX);
+          save();
+        } else if (msg.command === 'CLEARMSG') {          // a moderator deleted a message
+          const id = msg.tags['target-msg-id'];
+          if (id) removeWhere(r => r.dataset.id === id);
+        } else if (msg.command === 'CLEARCHAT') {         // ban/timeout, or the whole chat cleared
+          const who = (msg.trailing || '').toLowerCase();
+          removeWhere(r => !who || r.dataset.user === who);
+        }
+      }
+    };
+    ws.onclose = () => { setTimeout(connect, backoff); backoff = Math.min(backoff * 2, 30000); };
+    ws.onerror = () => { try { ws.close(); } catch (e) {} };
+  }
+  connect();
+  loadHistory();
+})();
+</script>
+</body>
+</html>
