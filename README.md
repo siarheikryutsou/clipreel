@@ -1,6 +1,6 @@
 # ClipReel
 
-**Your Twitch clips on repeat in OBS Studio.** ClipReel downloads your channel's top clips and plays them in a
+**Your Twitch clips on repeat in OBS Studio.** ClipReel downloads your channel's clips and plays them in a
 browser source, shuffled and without repeats. Good for a "Be right back" or "Starting soon" scene.
 It also comes with a chat box you can put on any scene.
 
@@ -10,7 +10,7 @@ It also comes with a chat box you can put on any scene.
 
 ## Features
 
-- **Automatic sync.** When OBS starts, new clips are downloaded and clips that dropped out of your top are deleted.
+- **Automatic sync.** When OBS starts, new clips are downloaded and clips deleted on Twitch (or outside your limits) are removed.
 - **Smooth playback.** Clips play shuffled with no repeats until all have been shown, with a short crossfade between them.
   The round continues where it left off when OBS reloads the source.
 - **Current game only.** Only clips of the category your channel is set to are played.
@@ -161,8 +161,8 @@ archive [recent-messages.robotty.de](https://recent-messages.robotty.de/), also 
 |---|---|---|
 | `clips_dir` | `""` | clips folder, empty = `./clips`. In JSON backslashes are doubled: `D:\\Stream\\clips` |
 | `channel` | `""` | channel login, empty = the authorized account |
-| `max_clips` | `30` | how many clips to keep (most viewed) |
-| `period_days` | `0` | `0` = top of all time, otherwise of the last N days |
+| `max_clips` | `0` | `0` = all clips; otherwise only the N most viewed. A clip takes about 15–20 MB |
+| `period_days` | `0` | `0` = clips of all time, otherwise of the last N days |
 | `min_views` | `0` | minimum views |
 | `max_duration` | `60` | maximum clip length, seconds |
 

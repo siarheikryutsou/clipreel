@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ClipReel sync: downloads a Twitch channel's top clips for the ClipReel overlay.
+"""ClipReel sync: downloads a Twitch channel's clips for the ClipReel overlay.
 
     python clipreel_sync.py --auth         # once: log in with Twitch (or the "Log in" button in the OBS script)
     python clipreel_sync.py                # sync clips (the OBS script runs this on OBS start)
@@ -52,7 +52,7 @@ DEFAULTS = {
     "client_secret": "",    # only for your own confidential application
     "clips_dir": "",        # where to keep clips; empty = ./clips
     "channel": "",          # channel login; empty = the authorized account
-    "max_clips": 30,        # how many clips to keep (most viewed first)
+    "max_clips": 0,         # 0 = all clips, otherwise only the N most viewed
     "period_days": 0,       # 0 = all time, otherwise only clips from the last N days
     "min_views": 0,
     "max_duration": 60,     # seconds
@@ -328,8 +328,9 @@ def fetch_top_clips(tw, broadcaster_id):
         params["started_at"] = rfc3339(now - datetime.timedelta(days=cfg["period_days"]))
         params["ended_at"] = rfc3339(now)
 
+    limit = cfg["max_clips"]
     picked = []
-    while len(picked) < cfg["max_clips"]:
+    while not limit or len(picked) < limit:
         resp = tw.get("/clips", params)
         page = resp.get("data", [])
         for c in page:  # sorted by view count, descending
@@ -337,7 +338,7 @@ def fetch_top_clips(tw, broadcaster_id):
                 return picked
             if c["duration"] <= cfg["max_duration"]:
                 picked.append(c)
-                if len(picked) >= cfg["max_clips"]:
+                if limit and len(picked) >= limit:
                     break
         cursor = resp.get("pagination", {}).get("cursor")
         if not page or not cursor:
@@ -484,7 +485,33 @@ def sync():
     missing = [c for c in clips if not os.path.exists(os.path.join(clips_dir, clip_filename(c["id"])))]
     urls = download_urls(tw, me["id"], broadcaster["id"], [c["id"] for c in missing]) if missing else {}
 
+    def build_entries():
+        entries, keep = [], set()
+        for c in clips:
+            name = clip_filename(c["id"])
+            path = os.path.join(clips_dir, name)
+            if os.path.exists(path):
+                keep.add(name)
+                entries.append({
+                    "file": name,
+                    "path": pathlib.Path(path).as_posix(),  # the overlay builds the URL itself (OBS: http://absolute/...)
+                    "title": c["title"],
+                    "creator": c["creator_name"],
+                    "game": games.get(c.get("game_id"), ""),
+                    "game_id": c.get("game_id", ""),
+                    "views": c["view_count"],
+                    "duration": c["duration"],
+                    "created_at": c["created_at"],
+                    "url": c["url"],
+                })
+        return entries, keep
+
+    if missing:
+        log.info("Downloading %d new clips", len(missing))
+    done = 0
     for c in missing:
+        if os.path.exists(LOCK_PATH):
+            os.utime(LOCK_PATH)  # a long first sync keeps its lock fresh, so a second run does not start in parallel
         dest = os.path.join(clips_dir, clip_filename(c["id"]))
         try:
             if c["id"] in urls:
@@ -495,30 +522,16 @@ def sync():
             owned.add(clip_filename(c["id"]))
             save_owned(clips_dir, owned)
             log.info("Downloaded: %s", c["title"])
+            done += 1
+            if done % 10 == 0:  # the overlay can start playing before a long first sync is over
+                write_manifest(build_entries()[0], broadcaster["login"])
         except Exception as e:  # one broken clip must not stop the whole sync
             log.warning("Download failed %s: %s", c["url"], e)
             for p in (dest, dest + ".part"):
                 if os.path.exists(p):
                     os.remove(p)
 
-    entries, keep = [], set()
-    for c in clips:
-        name = clip_filename(c["id"])
-        path = os.path.join(clips_dir, name)
-        if os.path.exists(path):
-            keep.add(name)
-            entries.append({
-                "file": name,
-                "path": pathlib.Path(path).as_posix(),  # the overlay builds the URL itself (OBS: http://absolute/...)
-                "title": c["title"],
-                "creator": c["creator_name"],
-                "game": games.get(c.get("game_id"), ""),
-                "game_id": c.get("game_id", ""),
-                "views": c["view_count"],
-                "duration": c["duration"],
-                "created_at": c["created_at"],
-                "url": c["url"],
-            })
+    entries, keep = build_entries()
 
     # Delete clips that dropped out of the top, but only the ones we downloaded ourselves
     for name in sorted(owned - keep):

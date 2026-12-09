@@ -1,7 +1,7 @@
 {
   "clips_dir": "",
   "channel": "",
-  "max_clips": 30,
+  "max_clips": 0,
   "period_days": 0,
   "min_views": 0,
   "max_duration": 60
