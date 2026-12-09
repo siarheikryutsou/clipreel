@@ -13,9 +13,9 @@ It also comes with a chat box you can put on any scene.
 - **Automatic sync.** When OBS starts, new clips are downloaded and clips that dropped out of your top are deleted.
 - **Smooth playback.** Clips play shuffled with no repeats until all have been shown, with a short crossfade between them.
   The round continues where it left off when OBS reloads the source.
-- **Current game first.** Clips of the category your channel is set to make up most of the round (90% by default).
-  If the category has no clips, all clips play equally.
-- **Clip info.** Title, game, author, views and an "N / total" counter. Optionally, a QR code that opens the current clip.
+- **Current game only.** Only clips of the category your channel is set to are played.
+  If the category has no clips (Just Chatting, a new game), all clips are played.
+- **Clip info.** Title, game, author and views. Optionally, a QR code that opens the current clip.
 - **Customizable** with URL parameters: corner radius, border, colors, font, text size, info position and more.
 - **Chat box** (`chat.html`): a separate, optional source. Badges, Twitch emotes, deleted messages removed,
   missed messages restored when the scene is switched back on.
@@ -117,7 +117,7 @@ Colors are hex without `#` (`ff8a3d`, with alpha: `000000aa`) or CSS names (`gol
 | `volume` | `1` | clip volume, 0…1 |
 | `delay` | `0` | seconds before the first clip |
 | `xfade` | `0.3` | crossfade between clips, seconds (`0` = cut) |
-| `focus` | `0.9` | share of clips from the current category: `1` only them, `0` all clips equally |
+| `focus` | `1` | `1` plays only clips of the current category, `0` plays all clips |
 | `game` | | category to prefer if the sync could not get it, e.g. `game=Minecraft` |
 | `fit` | `contain` | `contain` shows the whole clip, `cover` fills the window and crops |
 | `radius` | `16` | corner radius, px |
@@ -125,7 +125,6 @@ Colors are hex without `#` (`ff8a3d`, with alpha: `000000aa`) or CSS names (`gol
 | `accent` | `ffffff` | border color |
 | `bg` | `000000` | background behind the video (visible with letterboxing) |
 | `info` | `top` | clip info position: `top`, `bottom`, `off` |
-| `counter` | `1` | `0` hides the "N / total" counter |
 | `text` | `1` | text size multiplier, e.g. `1.3` |
 | `font` | Segoe UI | any font installed on the PC, e.g. `font=Montserrat` |
 | `title`, `meta`, `gamecolor` | white, grey, yellow | colors of the title, author/views, game |

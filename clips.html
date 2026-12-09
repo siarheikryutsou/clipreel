@@ -30,12 +30,11 @@
   #info .title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
                  font-weight: 700; font-size: calc(4.4vh * var(--text)); color: var(--title);
                  text-shadow: 0 .15vh .6vh rgba(0,0,0,.6); }
-  #info .meta, #info .count { flex-shrink: 0; font-weight: 600; font-size: calc(3.3vh * var(--text)); color: var(--meta);
+  #info .meta { flex-shrink: 0; font-weight: 600; font-size: calc(3.3vh * var(--text)); color: var(--meta);
                               text-shadow: 0 .15vh .6vh rgba(0,0,0,.6); }
   #info .game { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
                 font-weight: 600; font-size: calc(3.3vh * var(--text)); color: var(--game); margin-top: .6vh;
                 text-shadow: 0 .15vh .6vh rgba(0,0,0,.6); }
-  #info .count { opacity: .8; }
   /* QR code to the current clip */
   #qr { position: absolute; z-index: 4; display: none; align-items: center; gap: 1.6vh; padding: 1.2vh;
         border-radius: 1.6vh; background: var(--info-bg); font-family: var(--font); transition: opacity .3s ease; }
@@ -52,7 +51,7 @@
 <div id="reel">
   <video playsinline preload="auto"></video><video playsinline preload="auto"></video>
   <div id="info"><div class="row"><span class="title"></span><span class="meta"></span></div>
-                 <div class="row"><span class="game"></span><span class="count"></span></div></div>
+                 <div class="row"><span class="game"></span></div></div>
   <div id="qr"><canvas width="290" height="290"></canvas><span></span></div>
 </div>
 <div id="frame"></div>
@@ -84,10 +83,9 @@ const T = L10N[opt('lang', 'en')] || L10N.en;
 const VOLUME = num('volume', 1, 0, 1);
 const START_DELAY = num('delay', 0, 0);
 const XFADE = num('xfade', 0.3, 0, 3);          // crossfade between clips, seconds
-const FOCUS_SHARE = num('focus', 0.9, 0, 1);    // share of clips from the current category; 0 = off
+const FOCUS_ON = opt('focus', '1') !== '0';     // play only clips of the current category; 0 = all clips
 const FOCUS_FALLBACK = opt('game', '');         // category to use if data/current_game.js is missing
 const INFO = opt('info', 'top');                // top | bottom | off
-const COUNTER = opt('counter', '1') !== '0';
 const QR = opt('qr', '0') !== '0';
 
 const root = document.documentElement.style;
@@ -120,7 +118,7 @@ qrBox.querySelector('span').textContent = opt('qrtext', T.qr);
 
 // ---------- clip list and order ----------
 let clips = Array.isArray(window.CLIPREEL_CLIPS) ? window.CLIPREEL_CLIPS.slice() : [];
-let queue = [], played = [], lastFile = null, othersPool = [];
+let queue = [], played = [], lastFile = null;
 
 function shuffle(a) {
   for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
@@ -134,13 +132,12 @@ function clipUrl(clip) {
   return FILE_BASE + p.split('/').map(encodeURIComponent).join('/').replace(/^([A-Za-z])%3A/, '$1:');
 }
 
-// Current category ("focus"): its clips make up FOCUS_SHARE of each round, other games fill the rest,
-// taken in turn from their own shuffled pool so that all of them show up over time.
-// If the category has no clips (Just Chatting, a new game), there is no focus and all clips play equally.
+// Current category ("focus"): only its clips play.
+// If the category has no clips (Just Chatting, a new game) or focus=0, all clips play.
 let focus = null; // { id, name } or null
 const isFocus = c => !focus || (focus.id ? c.game_id === focus.id : false) || (!!focus.name && c.game === focus.name);
 function resolveFocus() {
-  if (FOCUS_SHARE <= 0) return null;
+  if (!FOCUS_ON) return null;
   const g = window.CLIPREEL_GAME || (FOCUS_FALLBACK ? { id: '', name: FOCUS_FALLBACK } : null);
   if (!g || !(g.id || g.name)) return null;
   const f = { id: g.id || '', name: g.name || '' };
@@ -153,29 +150,20 @@ function resolveFocus() {
 const focusKey = f => f ? (f.id || f.name) : '';
 focus = resolveFocus();
 
+// One round = all clips of the category (or all clips) shuffled; then a new shuffle.
 function buildCycle() {
   const mine = clips.filter(isFocus);
-  const others = clips.filter(c => !isFocus(c));
-  if (!focus || !mine.length || !others.length) return shuffle(clips.slice());
-  if (FOCUS_SHARE >= 1) return shuffle(mine);
-  const n = Math.min(others.length, Math.max(1, Math.round(mine.length * (1 - FOCUS_SHARE) / FOCUS_SHARE)));
-  const picked = [];
-  while (picked.length < n) {
-    if (!othersPool.length) othersPool = shuffle(others.filter(c => !picked.includes(c)));
-    picked.push(othersPool.shift());
-  }
-  return shuffle(mine.concat(picked));
+  return shuffle(mine.length ? mine : clips.slice());
 }
 
 // The round is remembered, so OBS reloading the source on scene switch continues it instead of starting over.
-const STORE_KEY = 'clipreel-queue-v1';
+const STORE_KEY = 'clipreel-queue-v2';
 try {
   const st = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
   if (st && (st.focus || '') === focusKey(focus)) {
     const byFile = new Map(clips.map(c => [c.file, c]));
     queue = (st.queue || []).map(f => byFile.get(f)).filter(Boolean);
     played = (st.played || []).map(f => byFile.get(f)).filter(Boolean);
-    othersPool = (st.others || []).map(f => byFile.get(f)).filter(c => c && !isFocus(c));
     lastFile = st.last || null;
     if (queue.length) { // clips of the current category added by a sync go into the rest of the round
       const known = new Set([...queue, ...played]);
@@ -187,7 +175,7 @@ function saveQueue() {
   try {
     localStorage.setItem(STORE_KEY, JSON.stringify({
       queue: queue.map(c => c.file), played: played.map(c => c.file), last: lastFile,
-      others: othersPool.map(c => c.file), focus: focusKey(focus),
+      focus: focusKey(focus),
     }));
   } catch (e) {}
 }
@@ -200,8 +188,6 @@ function pickClip() {
   }
   const clip = queue.shift();
   played.push(clip);
-  clip.pos = played.length;
-  clip.total = played.length + queue.length;
   lastFile = clip.file;
   saveQueue();
   return clip;
@@ -214,7 +200,7 @@ function refreshGame(done) {
     if (finished) return;
     finished = true;
     const f = resolveFocus();
-    if (focusKey(f) !== focusKey(focus)) { focus = f; queue = []; played = []; othersPool = []; saveQueue(); }
+    if (focusKey(f) !== focusKey(focus)) { focus = f; queue = []; played = []; saveQueue(); }
     done();
   };
   const s = document.createElement('script');
@@ -249,7 +235,6 @@ function dropClip(clip) { // broken or deleted file: remove it from rotation
   clips = clips.filter(x => x !== clip);
   queue = queue.filter(x => x !== clip);
   played = played.filter(x => x !== clip);
-  othersPool = othersPool.filter(x => x !== clip);
 }
 for (const p of players) {
   p.el.addEventListener('playing', () => {
@@ -309,7 +294,6 @@ function setInfo(clip) {
   info.querySelector('.meta').textContent = [clip.creator ? T.by + ' ' + clip.creator : '',
     Number.isFinite(clip.views) ? T.views(clip.views) : ''].filter(Boolean).join(' · ');
   info.querySelector('.game').textContent = clip.game || '';
-  info.querySelector('.count').textContent = COUNTER && clip.total ? clip.pos + ' / ' + clip.total : '';
 }
 function drawQR(url) {
   const cv = qrBox.querySelector('canvas'), cx = cv.getContext('2d');
